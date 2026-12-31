@@ -12,6 +12,7 @@ import com.resonance.core.data.db.SeekDownloadDao
 import com.resonance.core.data.db.toDomain
 import com.resonance.core.data.db.toEntity
 import com.resonance.core.data.local.LocalLibraryScanner
+import com.resonance.core.data.model.ArchiveAudioFile
 import com.resonance.core.data.model.DownloadStatus
 import com.resonance.core.data.model.PendingTagMetadata
 import com.resonance.core.data.model.SeekDownloadTask
@@ -19,6 +20,7 @@ import com.resonance.core.data.model.SeekSearchResult
 import com.resonance.core.data.model.SoulseekMode
 import com.resonance.core.data.network.ApiProvider
 import com.resonance.core.data.network.ApiRateLimiter
+import com.resonance.core.data.network.InternetArchiveClient
 import com.resonance.core.data.network.RequestPriority
 import com.resonance.core.data.prefs.UserPreferencesRepository
 import com.resonance.core.data.tag.TagLibHelper
@@ -51,6 +53,7 @@ class DownloadTransferCoordinator @Inject constructor(
     private val httpClient: HttpClient,
     private val rateLimiter: ApiRateLimiter,
     private val slskdBackend: SlskdSeekBackend,
+    private val internetArchiveClient: InternetArchiveClient,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var nativeBackend: SeekBackend? = null
@@ -102,6 +105,34 @@ class DownloadTransferCoordinator @Inject constructor(
         return task
     }
 
+    suspend fun enqueueArchiveDownload(
+        file: ArchiveAudioFile,
+        targetMetadata: PendingTagMetadata,
+    ): SeekDownloadTask {
+        val taskId = UUID.randomUUID().toString()
+        val safeName = FilenameSanitizer.sanitizeSegment(file.fileName)
+        val partFile = FilenameSanitizer.resolveSafeChild(partDir, "${taskId}_$safeName.part")
+        val now = System.currentTimeMillis()
+        val task = SeekDownloadTask(
+            taskId = taskId,
+            backendMode = SoulseekMode.SLSKD,
+            isDirectArchive = true,
+            username = "archive.org",
+            remotePath = file.downloadUrl,
+            fileName = safeName,
+            totalBytes = file.sizeBytes,
+            downloadedBytes = 0L,
+            status = DownloadStatus.QUEUED,
+            localPartPath = partFile.absolutePath,
+            targetMetadata = targetMetadata,
+            createdAtMs = now,
+            updatedAtMs = now,
+        )
+        seekDownloadDao.upsertDownload(task.toEntity())
+        DownloadPlatformScheduler.scheduleOrStart(context)
+        return task
+    }
+
     suspend fun resumeDownload(taskId: String) {
         val entity = seekDownloadDao.getDownload(taskId) ?: return
         val task = entity.toDomain()
@@ -120,8 +151,10 @@ class DownloadTransferCoordinator @Inject constructor(
     suspend fun cancelDownload(taskId: String) {
         val entity = seekDownloadDao.getDownload(taskId) ?: return
         val task = entity.toDomain()
-        val backend = if (task.backendMode == SoulseekMode.NATIVE_P2P) nativeBackend ?: slskdBackend else slskdBackend
-        backend.cancelRemoteTransfer(task)
+        if (!task.isDirectArchive) {
+            val backend = if (task.backendMode == SoulseekMode.NATIVE_P2P) nativeBackend ?: slskdBackend else slskdBackend
+            backend.cancelRemoteTransfer(task)
+        }
         seekDownloadDao.upsertDownload(
             task.copy(status = DownloadStatus.CANCELLED, updatedAtMs = System.currentTimeMillis()).toEntity()
         )
@@ -155,22 +188,44 @@ class DownloadTransferCoordinator @Inject constructor(
 
             try {
                 onNotificationUpdate(latest.fileName, (latest.progress * 100).toInt())
-                val downloadedPart = backend.downloadToLocalFile(latest, partFile) { bytes, total, queuePos ->
-                    val currentStatus = seekDownloadDao.getDownload(latest.taskId)?.status
-                    if (currentStatus == DownloadStatus.CANCELLED.name) {
-                        throw CancellationException("Download cancelled by user")
-                    }
-                    val updated = latest.copy(
-                        downloadedBytes = bytes,
-                        totalBytes = if (total > 0L) total else latest.totalBytes,
-                        status = DownloadStatus.DOWNLOADING,
-                        queuePosition = queuePos,
-                        updatedAtMs = System.currentTimeMillis(),
-                    )
-                    seekDownloadDao.upsertDownload(updated.toEntity())
-                    val pct = if (updated.totalBytes > 0L) ((bytes * 100L) / updated.totalBytes).toInt() else 0
-                    onNotificationUpdate(latest.fileName, pct)
-                }.getOrThrow()
+                val downloadedPart = if (latest.isDirectArchive) {
+                    internetArchiveClient.downloadFileWithResume(
+                        url = latest.remotePath,
+                        destinationPartFile = partFile,
+                        expectedBytes = latest.totalBytes,
+                    ) { bytes, total ->
+                        val currentStatus = seekDownloadDao.getDownload(latest.taskId)?.status
+                        if (currentStatus == DownloadStatus.CANCELLED.name) {
+                            throw CancellationException("Download cancelled by user")
+                        }
+                        val updated = latest.copy(
+                            downloadedBytes = bytes,
+                            totalBytes = if (total > 0L) total else latest.totalBytes,
+                            status = DownloadStatus.DOWNLOADING,
+                            updatedAtMs = System.currentTimeMillis(),
+                        )
+                        seekDownloadDao.upsertDownload(updated.toEntity())
+                        val pct = if (updated.totalBytes > 0L) ((bytes * 100L) / updated.totalBytes).toInt() else 0
+                        onNotificationUpdate(latest.fileName, pct)
+                    }.getOrThrow()
+                } else {
+                    backend.downloadToLocalFile(latest, partFile) { bytes, total, queuePos ->
+                        val currentStatus = seekDownloadDao.getDownload(latest.taskId)?.status
+                        if (currentStatus == DownloadStatus.CANCELLED.name) {
+                            throw CancellationException("Download cancelled by user")
+                        }
+                        val updated = latest.copy(
+                            downloadedBytes = bytes,
+                            totalBytes = if (total > 0L) total else latest.totalBytes,
+                            status = DownloadStatus.DOWNLOADING,
+                            queuePosition = queuePos,
+                            updatedAtMs = System.currentTimeMillis(),
+                        )
+                        seekDownloadDao.upsertDownload(updated.toEntity())
+                        val pct = if (updated.totalBytes > 0L) ((bytes * 100L) / updated.totalBytes).toInt() else 0
+                        onNotificationUpdate(latest.fileName, pct)
+                    }.getOrThrow()
+                }
 
                 seekDownloadDao.upsertDownload(
                     latest.copy(

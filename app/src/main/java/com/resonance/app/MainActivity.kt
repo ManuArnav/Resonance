@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
@@ -48,6 +49,8 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.resonance.app.ui.artist.ArtistDetailScreen
 import com.resonance.app.ui.artist.ArtistDetailViewModel
+import com.resonance.app.ui.discover.DiscoverScreen
+import com.resonance.app.ui.discover.DiscoverViewModel
 import com.resonance.app.ui.library.LibraryScreen
 import com.resonance.app.ui.library.LibraryViewModel
 import com.resonance.app.ui.player.NowPlayingScreen
@@ -80,6 +83,7 @@ class MainActivity : ComponentActivity() {
 
 private object Routes {
     const val LIBRARY = "library"
+    const val DISCOVER = "discover"
     const val SEEK = "seek"
     const val SETTINGS = "settings"
     const val NOW_PLAYING = "now_playing"
@@ -102,9 +106,11 @@ private object Routes {
 @Composable
 fun ResonanceRootApp() {
     val libraryViewModel: LibraryViewModel = hiltViewModel()
+    val discoverViewModel: DiscoverViewModel = hiltViewModel()
     val seekViewModel: SeekViewModel = hiltViewModel()
     val settingsViewModel: SettingsViewModel = hiltViewModel()
     val libraryState by libraryViewModel.uiState.collectAsStateWithLifecycle()
+    val discoverState by discoverViewModel.uiState.collectAsStateWithLifecycle()
     val seekState by seekViewModel.uiState.collectAsStateWithLifecycle()
     val downloads by seekViewModel.downloads.collectAsStateWithLifecycle()
     val playerState by libraryViewModel.playerState.collectAsStateWithLifecycle()
@@ -231,6 +237,16 @@ fun ResonanceRootApp() {
                                 label = { Text("Library") },
                             )
                             NavigationBarItem(
+                                selected = currentRoute == Routes.DISCOVER,
+                                onClick = {
+                                    navController.navigate(Routes.DISCOVER) {
+                                        launchSingleTop = true
+                                    }
+                                },
+                                icon = { Icon(Icons.Rounded.Explore, contentDescription = "Discover") },
+                                label = { Text("Discover") },
+                            )
+                            NavigationBarItem(
                                 selected = currentRoute == Routes.SEEK,
                                 onClick = {
                                     navController.navigate(Routes.SEEK) {
@@ -292,6 +308,47 @@ fun ResonanceRootApp() {
                                     Routes.artist(artist.artistKey, artist.name, artist.mbArtistId)
                                 )
                             },
+                            onSearchPublicCatalog = { query ->
+                                discoverViewModel.searchFromExternal(query)
+                                navController.navigate(Routes.DISCOVER) {
+                                    launchSingleTop = true
+                                }
+                            },
+                        )
+                    }
+
+                    composable(Routes.DISCOVER) {
+                        DiscoverScreen(
+                            uiState = discoverState,
+                            currentPlayingTrackId = playerState.currentTrack?.id,
+                            onQueryChange = discoverViewModel::updateQuery,
+                            onSubmitSearch = discoverViewModel::submitSearch,
+                            onSelectTab = discoverViewModel::selectTab,
+                            onSelectArchiveFilter = discoverViewModel::selectArchiveFilter,
+                            onOpenArtist = { artistKey, artistName, mbid ->
+                                navController.navigate(Routes.artist(artistKey, artistName, mbid))
+                            },
+                            onOpenRelease = { release ->
+                                navController.navigate(
+                                    Routes.release(
+                                        rgMbid = release.releaseGroupMbid,
+                                        artistMbid = release.artistMbid,
+                                        artistName = release.artistName,
+                                        title = release.title,
+                                        type = release.releaseType,
+                                    )
+                                )
+                            },
+                            onPlayLocalTrack = discoverViewModel::playLocalTrack,
+                            onRequestSeekDownload = { query, meta ->
+                                seekViewModel.prefillSearch(query, meta)
+                                navController.navigate(Routes.SEEK) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpenArchiveItem = discoverViewModel::openArchiveItem,
+                            onCloseArchiveItem = discoverViewModel::closeArchiveItem,
+                            onDownloadArchiveFile = discoverViewModel::downloadArchiveFile,
                         )
                     }
 

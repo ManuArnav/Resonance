@@ -1,5 +1,7 @@
 package com.resonance.core.data.network
 
+import com.resonance.core.data.model.PublicRecordingSearchHit
+import com.resonance.core.data.model.PublicReleaseSearchHit
 import com.resonance.core.data.model.ReleaseType
 import com.resonance.core.data.model.WebArtistProfile
 import com.resonance.core.data.model.WebMedium
@@ -88,6 +90,79 @@ class MusicBrainzClient @Inject constructor(
         )
         val dto = json.decodeFromString<MbArtistSearchResponse>(body)
         return dto.artists.map { it.toProfile() }
+    }
+
+    suspend fun searchReleaseGroups(
+        query: String,
+        limit: Int = 20,
+        priority: RequestPriority = RequestPriority.INTERACTIVE,
+    ): List<PublicReleaseSearchHit> {
+        val clean = sanitizeLuceneQuery(query)
+        if (clean.isBlank()) return emptyList()
+        val body = getJsonText(
+            provider = ApiProvider.MUSICBRAINZ,
+            dedupeKey = "rg_search:${clean.lowercase()}:$limit",
+            priority = priority,
+            url = "$baseUrl/release-group/",
+            params = mapOf(
+                "query" to clean,
+                "limit" to limit.toString(),
+                "fmt" to "json",
+            ),
+        )
+        val dto = json.decodeFromString<MbReleaseGroupSearchResponse>(body)
+        return dto.releaseGroups.map { rg ->
+            val primaryArtist = rg.artistCredit.firstOrNull()?.artist
+            val artistName = formatArtistCredits(rg.artistCredit).ifBlank { "Unknown Artist" }
+            PublicReleaseSearchHit(
+                releaseGroupMbid = rg.id,
+                title = rg.title,
+                artistMbid = primaryArtist?.id.orEmpty(),
+                artistName = artistName,
+                releaseType = classifyReleaseType(rg.primaryType, rg.secondaryTypes),
+                firstReleaseDate = rg.firstReleaseDate?.takeIf { it.isNotBlank() },
+                coverArtUrl = "$coverArtBaseUrl/release-group/${rg.id}/front-500",
+            )
+        }
+    }
+
+    suspend fun searchRecordings(
+        query: String,
+        limit: Int = 20,
+        priority: RequestPriority = RequestPriority.INTERACTIVE,
+    ): List<PublicRecordingSearchHit> {
+        val clean = sanitizeLuceneQuery(query)
+        if (clean.isBlank()) return emptyList()
+        val body = getJsonText(
+            provider = ApiProvider.MUSICBRAINZ,
+            dedupeKey = "rec_search:${clean.lowercase()}:$limit",
+            priority = priority,
+            url = "$baseUrl/recording/",
+            params = mapOf(
+                "query" to clean,
+                "limit" to limit.toString(),
+                "fmt" to "json",
+            ),
+        )
+        val dto = json.decodeFromString<MbRecordingSearchResponse>(body)
+        return dto.recordings.map { rec ->
+            val primaryArtist = rec.artistCredit.firstOrNull()?.artist
+            val artistName = formatArtistCredits(rec.artistCredit).ifBlank { "Unknown Artist" }
+            val firstRelease = rec.releases.firstOrNull {
+                it.status.equals("Official", ignoreCase = true)
+            } ?: rec.releases.firstOrNull()
+            val rg = firstRelease?.releaseGroup
+            PublicRecordingSearchHit(
+                recordingMbid = rec.id,
+                title = rec.title,
+                artistMbid = primaryArtist?.id.orEmpty(),
+                artistName = artistName,
+                releaseGroupMbid = rg?.id,
+                releaseTitle = rg?.title ?: firstRelease?.title,
+                releaseType = classifyReleaseType(rg?.primaryType, rg?.secondaryTypes.orEmpty()),
+                durationMs = rec.length ?: 0L,
+            )
+        }
     }
 
     suspend fun fetchArtistDetails(
@@ -317,6 +392,9 @@ class MusicBrainzClient @Inject constructor(
             }
         }
 
+        private fun sanitizeLuceneQuery(raw: String): String =
+            raw.trim().replace(Regex("""[+\-&|!(){}\[\]^"~*?:\\/]"""), " ").replace(Regex("""\s+"""), " ").trim()
+
         private fun formatArtistCredits(credits: List<MbArtistCreditDto>): String {
             if (credits.isEmpty()) return ""
             return buildString {
@@ -492,4 +570,41 @@ data class MbArtistCreditDto(
 data class MbArtistRefDto(
     val id: String,
     val name: String,
+)
+
+@Serializable
+data class MbReleaseGroupSearchResponse(
+    @SerialName("release-groups") val releaseGroups: List<MbReleaseGroupSearchItemDto> = emptyList(),
+)
+
+@Serializable
+data class MbReleaseGroupSearchItemDto(
+    val id: String,
+    val title: String,
+    @SerialName("primary-type") val primaryType: String? = null,
+    @SerialName("secondary-types") val secondaryTypes: List<String> = emptyList(),
+    @SerialName("first-release-date") val firstReleaseDate: String? = null,
+    @SerialName("artist-credit") val artistCredit: List<MbArtistCreditDto> = emptyList(),
+)
+
+@Serializable
+data class MbRecordingSearchResponse(
+    val recordings: List<MbRecordingSearchItemDto> = emptyList(),
+)
+
+@Serializable
+data class MbRecordingSearchItemDto(
+    val id: String,
+    val title: String = "",
+    val length: Long? = null,
+    @SerialName("artist-credit") val artistCredit: List<MbArtistCreditDto> = emptyList(),
+    val releases: List<MbRecordingReleaseRefDto> = emptyList(),
+)
+
+@Serializable
+data class MbRecordingReleaseRefDto(
+    val id: String = "",
+    val title: String = "",
+    val status: String? = null,
+    @SerialName("release-group") val releaseGroup: MbReleaseGroupDto? = null,
 )

@@ -24,11 +24,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Card
@@ -77,6 +77,7 @@ fun LibraryScreen(
     onPlayTrack: (com.resonance.core.data.model.LocalTrack) -> Unit,
     onOpenAlbum: (LocalAlbumSummary) -> Unit,
     onOpenArtist: (LocalArtistSummary) -> Unit,
+    onSearchPublicCatalog: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var sortMenuExpanded by remember { mutableStateOf(false) }
@@ -208,6 +209,22 @@ fun LibraryScreen(
         }
 
         Spacer(Modifier.height(10.dp))
+
+        if (uiState.searchQuery.isNotBlank()) {
+            FilledTonalButton(
+                onClick = { onSearchPublicCatalog(uiState.searchQuery) },
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            ) {
+                Icon(Icons.Rounded.Explore, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Search \"${uiState.searchQuery.trim()}\" in Public Catalog",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
 
         if (uiState.tracks.isEmpty() && !uiState.scanStatus.isScanning) {
             EmptyLibraryState(

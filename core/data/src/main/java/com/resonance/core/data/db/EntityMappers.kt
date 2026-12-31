@@ -67,7 +67,12 @@ fun LocalTrack.toEntity(lastScannedAtMs: Long): LocalTrackEntity = LocalTrackEnt
 
 fun SeekDownloadEntity.toDomain(): SeekDownloadTask = SeekDownloadTask(
     taskId = taskId,
-    backendMode = runCatching { SoulseekMode.valueOf(backendMode) }.getOrDefault(SoulseekMode.SLSKD),
+    backendMode = if (backendMode == "DIRECT_ARCHIVE") {
+        SoulseekMode.SLSKD
+    } else {
+        runCatching { SoulseekMode.valueOf(backendMode) }.getOrDefault(SoulseekMode.SLSKD)
+    },
+    isDirectArchive = backendMode == "DIRECT_ARCHIVE",
     remoteTransferId = remoteTransferId,
     username = username,
     remotePath = remotePath,
@@ -87,7 +92,7 @@ fun SeekDownloadEntity.toDomain(): SeekDownloadTask = SeekDownloadTask(
 
 fun SeekDownloadTask.toEntity(): SeekDownloadEntity = SeekDownloadEntity(
     taskId = taskId,
-    backendMode = backendMode.name,
+    backendMode = if (isDirectArchive) "DIRECT_ARCHIVE" else backendMode.name,
     remoteTransferId = remoteTransferId,
     username = username,
     remotePath = remotePath,

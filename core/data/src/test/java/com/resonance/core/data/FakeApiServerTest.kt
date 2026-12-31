@@ -2,11 +2,13 @@ package com.resonance.core.data
 
 import android.content.Context
 import android.content.ContextWrapper
+import com.resonance.core.data.model.ArchiveCollectionFilter
 import com.resonance.core.data.model.DownloadStatus
 import com.resonance.core.data.model.ReleaseType
 import com.resonance.core.data.model.SeekDownloadTask
 import com.resonance.core.data.model.SoulseekMode
 import com.resonance.core.data.network.ApiRateLimiter
+import com.resonance.core.data.network.InternetArchiveClient
 import com.resonance.core.data.network.MusicBrainzClient
 import com.resonance.core.data.network.RequestPriority
 import com.resonance.core.data.prefs.UserPreferencesRepository
@@ -234,6 +236,147 @@ class FakeApiServerTest {
         assertTrue(result.isSuccess)
         assertEquals(fullPayload.size, partFile.readBytes().size)
         assertTrue(fullPayload.contentEquals(partFile.readBytes()))
+    }
+
+    @Test
+    fun `musicbrainz global release-group and recording search parses hits cleanly`() = runTest {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/ws/2/release-group/") -> MockResponse().setResponseCode(200).setBody(
+                        """
+                        {
+                          "release-groups": [
+                            {
+                              "id": "rg-public-1",
+                              "title": "Geogaddi",
+                              "primary-type": "Album",
+                              "secondary-types": [],
+                              "first-release-date": "2002-02-18",
+                              "artist-credit": [{ "name": "Boards of Canada", "artist": { "id": "art-boc", "name": "Boards of Canada" } }]
+                            }
+                          ]
+                        }
+                        """.trimIndent()
+                    )
+                    path.startsWith("/ws/2/recording/") -> MockResponse().setResponseCode(200).setBody(
+                        """
+                        {
+                          "recordings": [
+                            {
+                              "id": "rec-public-1",
+                              "title": "Music Is Math",
+                              "length": 321000,
+                              "artist-credit": [{ "name": "Boards of Canada", "artist": { "id": "art-boc", "name": "Boards of Canada" } }],
+                              "releases": [
+                                {
+                                  "id": "rel-1",
+                                  "title": "Geogaddi",
+                                  "status": "Official",
+                                  "release-group": { "id": "rg-public-1", "title": "Geogaddi", "primary-type": "Album", "secondary-types": [] }
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                        """.trimIndent()
+                    )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val fakePrefs = UserPreferencesRepository(FakePrefsContext())
+        val client = MusicBrainzClient(httpClient, ApiRateLimiter(), fakePrefs, json).apply {
+            baseUrl = server.url("/ws/2").toString().trimEnd('/')
+            coverArtBaseUrl = server.url("/caa").toString().trimEnd('/')
+            contactEmailOverride = "test@example.com"
+        }
+
+        val releases = client.searchReleaseGroups("Geogaddi")
+        assertEquals(1, releases.size)
+        assertEquals("Boards of Canada", releases[0].artistName)
+        assertEquals(ReleaseType.ALBUM, releases[0].releaseType)
+
+        val recordings = client.searchRecordings("Music Is Math")
+        assertEquals(1, recordings.size)
+        assertEquals("rec-public-1", recordings[0].recordingMbid)
+        assertEquals("rg-public-1", recordings[0].releaseGroupMbid)
+    }
+
+    @Test
+    fun `internet archive filters unsafe files and resumes direct download over HTTP Range`() = runTest {
+        val fullBytes = ByteArray(1000) { (it * 3 and 0xFF).toByte() }
+        val partFile = File.createTempFile("ia_resume_", ".part").apply {
+            writeBytes(fullBytes.copyOfRange(0, 250))
+            deleteOnExit()
+        }
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/advancedsearch.php") -> MockResponse().setResponseCode(200).setBody(
+                        """
+                        {
+                          "response": {
+                            "docs": [
+                              {
+                                "identifier": "cc_ambient_2025",
+                                "title": "Ambient Commons",
+                                "creator": "Open Artist",
+                                "collection": ["netlabels"],
+                                "year": "2025",
+                                "downloads": 420,
+                                "licenseurl": "https://creativecommons.org/licenses/by/4.0/"
+                              }
+                            ]
+                          }
+                        }
+                        """.trimIndent()
+                    )
+                    path.startsWith("/metadata/cc_ambient_2025") -> MockResponse().setResponseCode(200).setBody(
+                        """
+                        {
+                          "files": [
+                            { "name": "../evil.exe", "size": "100", "format": "Binary" },
+                            { "name": "01_open_track.flac", "size": "${fullBytes.size}", "format": "Flac", "length": "185.0", "title": "Open Track" }
+                          ]
+                        }
+                        """.trimIndent()
+                    )
+                    path.startsWith("/download/cc_ambient_2025/01_open_track.flac") -> {
+                        assertEquals("bytes=250-", request.getHeader("Range"))
+                        val slice = fullBytes.copyOfRange(250, fullBytes.size)
+                        MockResponse()
+                            .setResponseCode(206)
+                            .setHeader("Content-Length", slice.size.toString())
+                            .setBody(okio.Buffer().write(slice))
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val fakePrefs = UserPreferencesRepository(FakePrefsContext())
+        val client = InternetArchiveClient(httpClient, ApiRateLimiter(), fakePrefs, json).apply {
+            baseUrl = server.url("").toString().trimEnd('/')
+            contactEmailOverride = "test@example.com"
+        }
+
+        val items = client.searchOpenMusic("ambient", ArchiveCollectionFilter.NETLABELS)
+        assertEquals(1, items.size)
+        assertEquals("cc_ambient_2025", items[0].identifier)
+
+        val files = client.fetchItemAudioFiles("cc_ambient_2025")
+        assertEquals(1, files.size)
+        assertEquals("01_open_track.flac", files[0].fileName)
+
+        val dl = client.downloadFileWithResume(files[0].downloadUrl, partFile, files[0].sizeBytes) { _, _ -> }
+        assertTrue(dl.isSuccess)
+        assertEquals(fullBytes.size, partFile.readBytes().size)
+        assertTrue(fullBytes.contentEquals(partFile.readBytes()))
     }
 }
 

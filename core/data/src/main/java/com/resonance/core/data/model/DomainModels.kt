@@ -220,6 +220,7 @@ enum class DownloadStatus {
 data class SeekDownloadTask(
     val taskId: String,
     val backendMode: SoulseekMode,
+    val isDirectArchive: Boolean = false,
     val remoteTransferId: String? = null,
     val username: String,
     val remotePath: String,
@@ -244,3 +245,57 @@ sealed interface SeekConnectionState {
     data class Connected(val identity: String, val listeningPort: Int? = null) : SeekConnectionState
     data class Error(val message: String) : SeekConnectionState
 }
+
+@Serializable
+data class PublicReleaseSearchHit(
+    val releaseGroupMbid: String,
+    val title: String,
+    val artistMbid: String,
+    val artistName: String,
+    val releaseType: ReleaseType,
+    val firstReleaseDate: String? = null,
+    val coverArtUrl: String? = null,
+    val ownedTrackCount: Int = 0,
+)
+
+@Serializable
+data class PublicRecordingSearchHit(
+    val recordingMbid: String,
+    val title: String,
+    val artistMbid: String,
+    val artistName: String,
+    val releaseGroupMbid: String? = null,
+    val releaseTitle: String? = null,
+    val releaseType: ReleaseType = ReleaseType.ALBUM,
+    val durationMs: Long = 0L,
+    val localTrack: LocalTrack? = null,
+)
+
+enum class ArchiveCollectionFilter(val label: String, val luceneClause: String?) {
+    ALL_OPEN("All Open Audio", "(collection:opensource_audio OR collection:netlabels OR collection:etree OR collection:78rpm)"),
+    NETLABELS("Netlabels", "collection:netlabels"),
+    LIVE_CONCERTS("Live Concerts", "collection:etree"),
+    PUBLIC_DOMAIN_78("Public Domain 78rpm", "collection:78rpm"),
+}
+
+@Serializable
+data class ArchiveAudioItem(
+    val identifier: String,
+    val title: String,
+    val creator: String,
+    val collection: String? = null,
+    val year: String? = null,
+    val downloadsCount: Long = 0L,
+    val licenseUrl: String? = null,
+)
+
+@Serializable
+data class ArchiveAudioFile(
+    val identifier: String,
+    val fileName: String,
+    val downloadUrl: String,
+    val formatLabel: String,
+    val sizeBytes: Long,
+    val durationSec: Int? = null,
+    val trackTitle: String? = null,
+)

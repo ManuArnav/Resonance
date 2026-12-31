@@ -232,5 +232,6 @@ class CoreDataUnitTests {
         assertEquals("2", ranked.first().id)
         assertEquals(1050L, ApiProvider.MUSICBRAINZ.minIntervalMs)
         assertEquals(3050L, ApiProvider.ITUNES.minIntervalMs)
+        assertEquals(400L, ApiProvider.INTERNET_ARCHIVE.minIntervalMs)
     }
 }

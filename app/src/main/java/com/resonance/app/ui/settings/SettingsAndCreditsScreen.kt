@@ -201,8 +201,8 @@ fun SettingsAndCreditsScreen(
         item {
             SettingsCard("Credits, Data Sources & Licenses") {
                 val credits = listOf(
-                    "MusicBrainz (MetaBrainz Foundation)" to "Release groups, albums/EPs/singles & multi-disc hierarchies — CC0 Open Data (1 req/s queued).",
-                    "Cover Art Archive & Internet Archive" to "Release cover artwork metadata & archive hosting.",
+                    "MusicBrainz (MetaBrainz Foundation)" to "Global artist, release-group, recording search & multi-disc hierarchies — CC0 Open Data (1 req/s queued).",
+                    "Internet Archive Open Audio & Cover Art Archive" to "Free Creative Commons / public-domain audio collections (netlabels, opensource_audio, etree, 78rpm) and release artwork hosting.",
                     "Wikipedia & Wikidata / Wikimedia Commons" to "Artist biographies (CC BY-SA 4.0) & artist portraits (open licenses).",
                     "Deezer Public API & Apple iTunes Search API" to "Keyless artist portrait & album cover fallbacks (iTunes queued at 1 req/3s).",
                     "TagLib (io.github.kyant0:taglib)" to "Audio tag & embedded picture support for MP3, FLAC, M4A, and Opus (LGPL / MPL).",

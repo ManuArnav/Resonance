@@ -23,6 +23,7 @@ enum class ApiProvider(val minIntervalMs: Long, val maxConcurrency: Int) {
     WIKIDATA_WIKIPEDIA(minIntervalMs = 200L, maxConcurrency = 2), // Wikimedia REST/EntityData
     DEEZER(minIntervalMs = 250L, maxConcurrency = 2),             // Keyless public metadata
     ITUNES(minIntervalMs = 3050L, maxConcurrency = 1),            // Max 1 req/3s per Apple ~20 rpm rule
+    INTERNET_ARCHIVE(minIntervalMs = 400L, maxConcurrency = 2),   // Archive.org polite spacing
 }
 
 enum class RequestPriority(val rank: Int) {

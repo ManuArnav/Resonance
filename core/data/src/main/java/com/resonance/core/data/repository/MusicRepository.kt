@@ -12,15 +12,21 @@ import com.resonance.core.data.db.toDomain
 import com.resonance.core.data.local.LocalLibraryScanner
 import com.resonance.core.data.local.ScanStatus
 import com.resonance.core.data.matching.TrackMatchingEngine
+import com.resonance.core.data.model.ArchiveAudioFile
+import com.resonance.core.data.model.ArchiveAudioItem
+import com.resonance.core.data.model.ArchiveCollectionFilter
 import com.resonance.core.data.model.LocalAlbumSummary
 import com.resonance.core.data.model.LocalArtistSummary
 import com.resonance.core.data.model.LocalTrack
 import com.resonance.core.data.model.PendingTagMetadata
+import com.resonance.core.data.model.PublicRecordingSearchHit
+import com.resonance.core.data.model.PublicReleaseSearchHit
 import com.resonance.core.data.model.ReleaseType
 import com.resonance.core.data.model.WebArtistProfile
 import com.resonance.core.data.model.WebReleaseGroup
 import com.resonance.core.data.model.WebReleaseHierarchy
 import com.resonance.core.data.network.DeezerPublicClient
+import com.resonance.core.data.network.InternetArchiveClient
 import com.resonance.core.data.network.ItunesSearchClient
 import com.resonance.core.data.network.MusicBrainzClient
 import com.resonance.core.data.network.RequestPriority
@@ -46,6 +52,7 @@ class MusicRepository @Inject constructor(
     private val wikidataWikipediaClient: WikidataWikipediaClient,
     private val deezerPublicClient: DeezerPublicClient,
     private val itunesSearchClient: ItunesSearchClient,
+    private val internetArchiveClient: InternetArchiveClient,
     private val trackMatchingEngine: TrackMatchingEngine,
     private val tagLibHelper: TagLibHelper,
     private val json: Json,
@@ -128,8 +135,64 @@ class MusicRepository @Inject constructor(
 
     suspend fun searchArtistCandidates(query: String): List<WebArtistProfile> =
         runCatching {
-            musicBrainzClient.searchArtists(query, limit = 8, priority = RequestPriority.USER_ACTION)
+            musicBrainzClient.searchArtists(query, limit = 12, priority = RequestPriority.USER_ACTION)
         }.getOrDefault(emptyList())
+
+    suspend fun searchPublicReleases(query: String): List<PublicReleaseSearchHit> = withContext(Dispatchers.IO) {
+        val hits = musicBrainzClient.searchReleaseGroups(query, limit = 20, priority = RequestPriority.INTERACTIVE)
+        val localTracks = localLibraryDao.getAllTracksSnapshot().map { it.toDomain() }
+        hits.map { hit ->
+            val owned = localTracks.count {
+                it.mbReleaseGroupId == hit.releaseGroupMbid ||
+                    (TrackMatchingEngine.normalizeTitle(it.album) == TrackMatchingEngine.normalizeTitle(hit.title) &&
+                        TrackMatchingEngine.normalizeArtist(it.albumArtist) == TrackMatchingEngine.normalizeArtist(hit.artistName))
+            }
+            hit.copy(ownedTrackCount = owned)
+        }
+    }
+
+    suspend fun searchPublicRecordings(query: String): List<PublicRecordingSearchHit> = withContext(Dispatchers.IO) {
+        val hits = musicBrainzClient.searchRecordings(query, limit = 20, priority = RequestPriority.INTERACTIVE)
+        val localTracks = localLibraryDao.getAllTracksSnapshot().map { it.toDomain() }
+        val byRec = localTracks.mapNotNull { t -> t.mbRecordingId?.let { it to t } }.toMap()
+        val indexed = localTracks.map { t ->
+            TrackMatchingEngine.IndexedLocal(
+                track = t,
+                normTitle = TrackMatchingEngine.normalizeTitle(t.title),
+                normArtist = TrackMatchingEngine.normalizeArtist(t.artist),
+                normAlbumArtist = TrackMatchingEngine.normalizeArtist(t.albumArtist),
+            )
+        }
+        hits.map { hit ->
+            val slot = com.resonance.core.data.model.WebTrackSlot(
+                recordingMbid = hit.recordingMbid,
+                trackMbid = null,
+                discNumber = 1,
+                position = 1,
+                numberLabel = "1",
+                title = hit.title,
+                artistCredits = hit.artistName,
+                durationMs = hit.durationMs,
+            )
+            val matched = trackMatchingEngine.findBestMatch(
+                slot = slot,
+                releaseArtist = hit.artistName,
+                byRecordingId = byRec,
+                byTrackId = emptyMap(),
+                indexedLocals = indexed,
+            )
+            hit.copy(localTrack = matched)
+        }
+    }
+
+    suspend fun searchArchiveAudio(
+        query: String,
+        filter: ArchiveCollectionFilter,
+    ): List<ArchiveAudioItem> =
+        internetArchiveClient.searchOpenMusic(query, filter, limit = 25, priority = RequestPriority.INTERACTIVE)
+
+    suspend fun getArchiveItemFiles(identifier: String): List<ArchiveAudioFile> =
+        internetArchiveClient.fetchItemAudioFiles(identifier, priority = RequestPriority.INTERACTIVE)
 
     suspend fun overrideArtistMatch(artistKey: String, displayName: String, newMbid: String) {
         webMetadataDao.upsertArtistOverride(
